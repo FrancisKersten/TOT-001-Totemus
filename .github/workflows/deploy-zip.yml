@@ -1,0 +1,93 @@
+name: TOT-001 - Deploy ZIP
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'TOT-001_V*.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract latest ZIP
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import re, json, shutil
+
+          archives = [
+              p for p in Path('.').glob('TOT-001_V*.zip')
+              if re.fullmatch(r'TOT-001_V[0-9]{3,}\.zip', p.name)
+          ]
+
+          assert archives, 'Aucun ZIP trouve'
+
+          archive = max(
+              archives,
+              key=lambda p: int(p.stem.split('_V')[1])
+          )
+
+          site = Path('_site')
+          site.mkdir(exist_ok=True)
+
+          with ZipFile(archive) as z:
+              for item in z.infolist():
+                  parts = PurePosixPath(item.filename).parts
+                  assert parts and parts[0] == archive.stem
+                  assert '..' not in parts
+
+                  if item.is_dir():
+                      continue
+
+                  if parts[-1] in ('README.md', 'firebase-rules.json'):
+                      continue
+
+                  target = site.joinpath(*parts[1:])
+                  target.parent.mkdir(parents=True, exist_ok=True)
+
+                  with z.open(item) as src, target.open('wb') as dst:
+                      shutil.copyfileobj(src, dst)
+
+          assert (site / 'index.html').is_file()
+
+          version = json.loads(
+              (site / 'version.json').read_text()
+          )
+
+          assert version['version'] == archive.stem.split('_')[1]
+
+          print('Publication de', archive.name)
+          PY
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
